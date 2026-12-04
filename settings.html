@@ -41,5 +41,15 @@
             </label>
         </div>
         <small>设置自动保存，下次生成时生效。接口要求等待更久时，以接口为准。</small>
+        <hr>
+        <label class="checkbox_label">
+            <input name="switchProxy" type="checkbox">
+            重试失败后切换服务器代理
+        </label>
+        <label>
+            连续失败的重试次数
+            <input class="text_pole" name="switchAfterFailures" type="number" step="1" required>
+        </label>
+        <div><small>首次生成不计入次数。每条回复最多切换一次。最大重试次数需为 0 或大于此处设置，并安装服务器端插件。</small></div>
     </div>
 </div>

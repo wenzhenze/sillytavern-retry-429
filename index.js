@@ -6,6 +6,8 @@ const settingFields = {
     retrySafetyError: { initial: true },
     retrySafetyReply: { initial: true },
     retryEmptyReply: { initial: true },
+    switchProxy: { initial: false },
+    switchAfterFailures: { initial: 3, min: 1, max: 99999 },
     maxRetries: { initial: 0, min: 0, max: 99999 },
     firstDelay: { initial: 2, min: 1, max: 86400 },
     secondDelay: { initial: 4, min: 1, max: 86400 },
@@ -51,7 +53,7 @@ async function wait(ms, signal) {
     }
 }
 
-const { eventSource, eventTypes, extensionSettings, saveSettingsDebounced } = SillyTavern.getContext();
+const { eventSource, eventTypes, extensionSettings, saveSettingsDebounced, getRequestHeaders } = SillyTavern.getContext();
 let pendingGeneration;
 let retryScope = new AbortController();
 
@@ -114,6 +116,23 @@ eventSource.on(eventTypes.GENERATION_STOPPED, cancelRetries);
 eventSource.on(eventTypes.CHAT_CHANGED, cancelRetries);
 
 const originalFetch = globalThis.fetch;
+
+async function trySwitchProxy(signal) {
+    try {
+        const response = await originalFetch('/api/plugins/retry-proxy/switch', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+        });
+        if (!response.ok || !(await response.json()).switched) {
+            throw new Error(`Proxy switch unavailable (HTTP ${response.status})`);
+        }
+        globalThis.toastr?.info('已切换服务器代理，继续重试当前回复。', '代理切换');
+    } catch {
+        if (!signal.aborted) globalThis.toastr?.warning('切换失败，继续通过现有代理重试。', '代理切换');
+    }
+}
+
 globalThis.fetch = async function (input, init) {
     const fetchRequest = () => originalFetch.call(this, input, init);
     const generation = pendingGeneration;
@@ -159,6 +178,10 @@ globalThis.fetch = async function (input, init) {
         });
         await wait(delay, signal);
         signal.throwIfAborted();
+        if (settings.switchProxy && retryCount === settings.switchAfterFailures + 1) {
+            await trySwitchProxy(signal);
+            signal.throwIfAborted();
+        }
         response = await originalFetch.call(this, input, { ...init, signal });
     }
 
