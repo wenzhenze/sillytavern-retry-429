@@ -118,19 +118,34 @@ eventSource.on(eventTypes.CHAT_CHANGED, cancelRetries);
 const originalFetch = globalThis.fetch;
 
 async function trySwitchProxy(signal) {
+    let failure = '切换接口未响应。';
     try {
         const response = await originalFetch('/api/plugins/retry-proxy/switch', {
             method: 'POST',
             headers: getRequestHeaders(),
             signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
         });
-        if (!response.ok || !(await response.json()).switched) {
-            throw new Error(`Proxy switch unavailable (HTTP ${response.status})`);
+        if (response.ok) {
+            const result = await response.json();
+            if (result.switched === true) {
+                globalThis.toastr?.info(result.shared ? '使用服务器刚切换的代理。' : '服务器已切换代理。', '代理切换');
+                return '已切换代理';
+            }
+            failure = '服务器未确认已切换。';
+        } else {
+            const details = {
+                403: '切换请求被拒绝，请检查登录状态和管理员权限。',
+                404: '找不到服务器的代理切换接口。',
+                502: '服务器未能切换代理，请检查代理控制接口。',
+                503: '服务器的代理切换配置未就绪。',
+            };
+            failure = details[response.status] ?? `切换接口返回 HTTP ${response.status}。`;
         }
-        globalThis.toastr?.info('已切换服务器代理，继续重试当前回复。', '代理切换');
     } catch {
-        if (!signal.aborted) globalThis.toastr?.warning('切换失败，继续通过现有代理重试。', '代理切换');
+        // The generation can still use the existing proxy when switching is unavailable.
     }
+    if (!signal.aborted) globalThis.toastr?.warning(`${failure} 将通过服务器当前代理重试。`, '代理切换失败', { timeOut: 10000 });
+    return '切换未确认，使用当前代理';
 }
 
 globalThis.fetch = async function (input, init) {
@@ -163,25 +178,29 @@ globalThis.fetch = async function (input, init) {
     let response = await originalFetch.call(this, input, { ...init, signal });
 
     let retryCount = 0;
+    let proxyStatus = '';
     while (!signal.aborted && (maxRetries === 0 || retryCount < maxRetries)) {
         const reason = await getRetryReason(response, { streaming, inspectReply, customApi, signal });
         signal.throwIfAborted();
         if (!reason || !settings[reason]) break;
         const fallback = retryDelays[Math.min(retryCount, retryDelays.length - 1)];
-        const delay = retryDelay(response, fallback);
+        const nextRetryAt = Date.now() + retryDelay(response, fallback);
         retryCount++;
 
         // Discard the failed response only when there will be a retry.
         void response.body?.cancel().catch(() => {});
-        globalThis.toastr?.info(`将在 ${Math.ceil(delay / 1000)} 秒后进行第 ${retryCount} 次重试`, retryReasonLabels[reason], {
-            timeOut: Math.min(delay, 5000),
-        });
-        await wait(delay, signal);
-        signal.throwIfAborted();
         if (settings.switchProxy && retryCount === settings.switchAfterFailures + 1) {
-            await trySwitchProxy(signal);
+            proxyStatus = await trySwitchProxy(signal);
             signal.throwIfAborted();
         }
+        const delay = Math.max(0, nextRetryAt - Date.now());
+        const timing = delay > 0 ? `将在 ${Math.ceil(delay / 1000)} 秒后` : '现在';
+        const status = proxyStatus ? `${proxyStatus}。` : '';
+        globalThis.toastr?.info(`${status}${timing}进行第 ${retryCount} 次重试（本条回复累计）`, retryReasonLabels[reason], {
+            timeOut: Math.max(1000, Math.min(delay, 5000)),
+        });
+        await wait(Math.max(0, nextRetryAt - Date.now()), signal);
+        signal.throwIfAborted();
         response = await originalFetch.call(this, input, { ...init, signal });
     }
 
