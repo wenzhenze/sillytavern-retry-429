@@ -26,9 +26,37 @@
 - 重试会沿用原来的生成请求、连接和对话位置，用户消息只发送一次。等待期间可以用酒馆的停止按钮取消，切换聊天也会取消。
 - 聊天补全启用拦截、拒答或空回检查时，流式回复会检查完再交给酒馆显示。超过 4 MiB 的流式回复会提前交回酒馆。仅开启限流检查时，仍按酒馆原本的流式方式显示，扩展检查 HTTP 错误和首个流式事件中的限流。
 
+## 重试失败后切换 v2rayN 节点
+
+适用于酒馆和 v2rayN 桌面版都运行在同一台 Windows 电脑的情况。手机只需打开酒馆。酒馆服务器在本机执行切换，其他共用 v2rayN 的程序也会受到影响。只允许酒馆管理员触发。
+
+### 在酒馆服务器上安装
+
+1. 使用 Node.js 24 和 Windows PowerShell 5.1。用同一个 Windows 用户、相同权限在同一个已解锁的交互桌面运行酒馆和一个 v2rayN。建议两者都以普通用户运行。保持 v2rayN 主窗口可见，选择目标订阅和其中一个订阅节点，清空搜索框。至少要有两个订阅节点。请勿在切换时操作窗口，切换会临时占用焦点。
+2. 更新酒馆前端扩展。再将仓库 server 目录中的 [sillytavern-retry-proxy.mjs](server/sillytavern-retry-proxy.mjs) 和 [v2rayN.ps1](server/v2rayN.ps1) 一起复制到酒馆根目录的 plugins 目录，替换旧版同名文件。每次后端更新都需要重新复制。移除以前的 ST_RETRY_PROXY_BALANCER 环境变量，或在启动酒馆前显式设置 ST_RETRY_PROXY_MODE=v2rayN。
+3. 将以下项合并到酒馆 config.yaml 中，保留其他设置，确认模型地址未被 requestProxy.bypass 排除。重启酒馆。
+
+   ```yaml
+   enableServerPlugins: true
+   enableKeepAlive: false
+   requestProxy:
+     enabled: true
+     url: socks5h://127.0.0.1:10808
+   ```
+
+4. 刷新酒馆，在「扩展 → 429 自动重试」勾选「重试失败后切换服务器代理」，连续失败的重试次数填 3，最大重试次数填 0 表示无限。首次生成不计入重试。第 3、6、9 次重试仍命中已启用的规则时立即尝试切换，下一次请求遵守原有间隔和 Retry-After。有限次数用尽后不再切换。
+
+### 工作方式和排查
+
+按 [v2rayN 7.20.4 的节点选择逻辑](https://github.com/2dust/v2rayN/blob/7.20.4/v2rayN/ServiceLib/ViewModels/ProfilesViewModel.cs) 设计。只读查询 guiConfigs 下的 guiNConfig.json 和 guiNDB.db，按当前节点所属订阅、已保存的 Sort 和数据库行顺序轮换，末尾回到开头。配置目录不在程序旁边时可设置 ST_RETRY_GUI_CONFIG 指向 guiConfigs。不会向浏览器发送节点信息。
+
+Windows UI 自动化通过节点名称或地址筛选唯一结果，调用节点列表的回车操作。检查目标 IndexId 已保存及 10808 完成 SOCKS5 握手后才报告成功。该检查无法证明出口 IP 已经变化。没有可唯一匹配的节点时不会跨订阅查找。切换失败后继续用现有代理，每满一轮再尝试。桌面切换尚未在目标服务器实测，界面版本、权限和窗口状态均可能影响自动化。
+
+查看酒馆终端的 [retry-proxy] 日志。VN_PROCESS 表示无法读取唯一的 v2rayN 进程，VN_WINDOW 或 VN_FOCUS 表示主窗口不可用，VN_CONTROLS 或 VN_ROW 表示界面控件或目标行无法识别，VN_FILTER_BUSY 表示搜索框已占用。确保 Windows 允许执行该本地 PowerShell 脚本。服务端测试命令为 `node tests/rotation.mjs`。
+
 ## 重试失败后切换 V2Ray 出站
 
-这个功能默认关闭。在扩展设置里开启「重试失败后切换服务器代理」并填写 `N`。连续 `N` 次重试仍遇到已启用的错误时，扩展会立即尝试切换节点，下一次模型请求仍按重试间隔及 `Retry-After` 发送。首次生成不计入 `N`，每条回复最多切换一次。有限重试模式下，最大重试次数须大于 `N`，以便切换后还能发起一次请求。切换失败时会提示原因，并沿用当前代理。重试提示会显示切换结果和本条回复的累计重试次数。
+以下仅适用于独立 V2Fly 路由组。使用上方 v2rayN 桌面模式时跳过本节。
 
 ### 服务端安装
 

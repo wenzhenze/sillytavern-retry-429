@@ -123,20 +123,20 @@ async function trySwitchProxy(signal) {
         const response = await originalFetch('/api/plugins/retry-proxy/switch', {
             method: 'POST',
             headers: getRequestHeaders(),
-            signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]),
         });
         if (response.ok) {
             const result = await response.json();
             if (result.switched === true) {
                 globalThis.toastr?.info(result.shared ? '使用服务器刚切换的代理。' : '服务器已切换代理。', '代理切换');
-                return '已切换代理';
+                return true;
             }
             failure = '服务器未确认已切换。';
         } else {
             const details = {
                 403: '切换请求被拒绝，请检查登录状态和管理员权限。',
                 404: '找不到服务器的代理切换接口。',
-                502: '服务器未能切换代理，请检查代理控制接口。',
+                502: '未确认切换，请检查酒馆服务器日志和 v2rayN 主窗口。',
                 503: '服务器的代理切换配置未就绪。',
             };
             failure = details[response.status] ?? `切换接口返回 HTTP ${response.status}。`;
@@ -145,7 +145,7 @@ async function trySwitchProxy(signal) {
         // The generation can still use the existing proxy when switching is unavailable.
     }
     if (!signal.aborted) globalThis.toastr?.warning(`${failure} 将通过服务器当前代理重试。`, '代理切换失败', { timeOut: 10000 });
-    return '切换未确认，使用当前代理';
+    return false;
 }
 
 globalThis.fetch = async function (input, init) {
@@ -179,6 +179,7 @@ globalThis.fetch = async function (input, init) {
 
     let retryCount = 0;
     let proxyStatus = '';
+    let nodeStart = 1;
     while (!signal.aborted && (maxRetries === 0 || retryCount < maxRetries)) {
         const reason = await getRetryReason(response, { streaming, inspectReply, customApi, signal });
         signal.throwIfAborted();
@@ -189,13 +190,17 @@ globalThis.fetch = async function (input, init) {
 
         // Discard the failed response only when there will be a retry.
         void response.body?.cancel().catch(() => {});
-        if (settings.switchProxy && retryCount === settings.switchAfterFailures + 1) {
-            proxyStatus = await trySwitchProxy(signal);
+        if (settings.switchProxy && retryCount > 1 && (retryCount - 1) % settings.switchAfterFailures === 0) {
+            const switched = await trySwitchProxy(signal);
+            proxyStatus = switched ? '已切换代理' : '切换未确认，使用当前代理';
+            if (switched) nodeStart = retryCount;
             signal.throwIfAborted();
         }
         const delay = Math.max(0, nextRetryAt - Date.now());
         const timing = delay > 0 ? `将在 ${Math.ceil(delay / 1000)} 秒后` : '现在';
-        const status = proxyStatus ? `${proxyStatus}。` : '';
+        const status = settings.switchProxy
+            ? `${proxyStatus ? proxyStatus + '。' : ''}当前节点第 ${retryCount - nodeStart + 1} 次重试，`
+            : '';
         globalThis.toastr?.info(`${status}${timing}进行第 ${retryCount} 次重试（本条回复累计）`, retryReasonLabels[reason], {
             timeOut: Math.max(1000, Math.min(delay, 5000)),
         });
